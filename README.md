@@ -19,3 +19,23 @@ Most physics engines return a state and stay silent about their own error. Budo'
   solver, a different physics domain, the same report structure.
 - Next: matplotlib demo showing both scenes with a shared audit panel,
   then `grad(equation)` for the contact solver.
+
+## Quickstart
+
+Install Budo and run one of the existing demos:
+
+```bash
+pip install -e .
+python -m examples.soft_on_rigid
+```
+
+### Visual demo
+
+```bash
+pip install -e ".[viz]"
+python -m examples.visual_demo --scene soft
+python -m examples.visual_demo --scene circles
+```
+
+Use `+` and `-` to change the timestep, `r` to reset the scene, and `q` to
+quit. The audit panel turns red when a step is not trustworthy.

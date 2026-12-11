@@ -8,5 +8,8 @@ version = "0.1.0"
 description = "An auditable physics engine"
 requires-python = ">=3.10"
 
+[project.optional-dependencies]
+viz = ["matplotlib>=3.5"]
+
 [tool.setuptools.packages.find]
 include = ["budo*"]
