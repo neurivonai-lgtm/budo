@@ -9,8 +9,9 @@ distinction matters.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import hypot
 
-from ..materials import SoftSpringMass
+from ..materials import RigidCircle, SoftSpringMass
 
 
 class GradientSemanticsError(NotImplementedError):
@@ -27,12 +28,14 @@ class GradientResult:
 
     `partial` is True when some part of the step (e.g. contact projection)
     was excluded because its gradient is not implemented. In that case the
-    result must not be treated as a complete gradient.
+    result must not be treated as a complete gradient. `note` describes
+    relevant scope or conditions that do not make the result partial.
     """
     value: list[float]
     gradient_object: str          # "computation" | "equation" | "continuous" | "equation_partial"
     partial: bool
     reasons: list[str]
+    note: str = ""
 
     def __post_init__(self):
         if not self.partial and self.gradient_object.endswith("_partial"):
@@ -142,4 +145,74 @@ def grad_continuous(*_args, **_kwargs):
         "grad(continuous) is not implemented in v0.2, and is unlikely to be "
         "implemented without a separate adjoint solver. It is the derivative "
         "of the continuous-time dynamics, not of the discrete step. See SPEC.md."
+    )
+
+
+def grad_equation_contact_restitution(
+    a: RigidCircle,
+    b: RigidCircle,
+    restitution: float,
+    *,
+    boundary_eps: float = 1e-3,
+) -> GradientResult:
+    """grad(equation) of the contact step w.r.t. restitution coefficient.
+
+    `a` and `b` are RigidCircle instances at the collision state, before the
+    restitution impulse. Positions are held fixed while differentiating the
+    velocity update.
+
+    Returns GradientResult with:
+      value = [dv_ax/de, dv_ay/de, dv_bx/de, dv_by/de]
+      (position gradient is exactly zero in one step; reported via note)
+    """
+    if not 0.0 <= restitution <= 1.0:
+        raise ValueError("restitution must be in [0, 1]")
+    if a.m <= 0.0 or b.m <= 0.0:
+        raise ValueError("circle masses must be positive")
+    if boundary_eps <= 0.0:
+        raise ValueError("boundary_eps must be positive")
+
+    dx = b.x - a.x
+    dy = b.y - a.y
+    distance = hypot(dx, dy)
+    penetration = a.r + b.r - distance
+
+    if distance < 1e-9:
+        nx, ny = 1.0, 0.0
+    else:
+        nx, ny = dx / distance, dy / distance
+
+    relative_normal_velocity = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+    partial = abs(penetration) < boundary_eps
+    reasons = []
+    if partial:
+        reasons.append(
+            "contact boundary is nonsmooth: "
+            f"distance={abs(penetration):.6g} m "
+            f"(penetration={penetration:+.6g} m, "
+            f"boundary_eps={boundary_eps:.6g} m)"
+        )
+
+    value = [0.0, 0.0, 0.0, 0.0]
+    note = "position derivatives are zero for this single velocity update"
+    if penetration <= 0.0:
+        note = "no contact; restitution has no effect this step; " + note
+    elif relative_normal_velocity >= 0.0:
+        note = "bodies are separating; impulse is zero this step; " + note
+    else:
+        inverse_mass_sum = 1.0 / a.m + 1.0 / b.m
+        impulse_derivative = -relative_normal_velocity / inverse_mass_sum
+        value = [
+            -impulse_derivative * nx / a.m,
+            -impulse_derivative * ny / a.m,
+            impulse_derivative * nx / b.m,
+            impulse_derivative * ny / b.m,
+        ]
+
+    return GradientResult(
+        value=value,
+        gradient_object="equation_partial" if partial else "equation",
+        partial=partial,
+        reasons=reasons,
+        note=note,
     )
