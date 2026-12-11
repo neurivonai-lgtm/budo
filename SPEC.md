@@ -1,5 +1,24 @@
 # Budo — an auditable physics engine
 
+## Thesis
+
+Every physics engine knows a great deal about its own error. Every integrator
+has a stability limit. Every contact solver has a residual. Every coupling
+between materials has an inconsistency. None of it is in the output. You find
+out by watching the simulation explode, and you spend the next hour guessing
+which approximation broke.
+
+Budo's position is that **the error is part of the output**. Not a debug log,
+not a threshold you can tune — a first-class return value from every step,
+declared by the solver, measured against reality, and enforced by a test
+suite that fails when the report diverges from what actually happened.
+
+This is not a performance claim. Budo will always be slower than engines
+that hide their approximations. It is a *trust* claim: if Budo tells you a
+step is trustworthy, a test in this repo verifies that claim on the same
+code path you are running. If it tells you a step is not trustworthy, the
+reason is specific and readable.
+
 Budo is a physics engine whose core primitive is not the body, the solver,
 or the gradient — it is the **approximation report**. Every step must
 declare what it gave up, where, how much, and when that's valid.
@@ -59,8 +78,42 @@ and the engine must report which one it actually computed.
 - `grad(computation)` and `grad(continuous)` raise `NotImplementedError`
   with a message explaining what would be required.
 
-The contact projection gradient is a **named gap**. When `grad(equation)`
-is requested for a step that includes contact, the `StepReport.gradient_object`
-is set to `"equation_partial"` and `trustworthy` is `False`, with the reason
-"contact gradient not implemented." This is the same honesty discipline as
-the rest of the engine: don't silently return a partial answer.
+The contact projection gradient for the soft-chain solver is a **named gap**.
+When `grad_equation(..., has_contact=True)` is requested, the returned
+`GradientResult` is marked `equation_partial` and carries a reason. This is the
+same honesty discipline as the rest of the engine: don't silently return a
+partial answer.
+
+### v0.4 addition: grad(equation) for contact restitution
+
+`grad_equation_contact_restitution(a, b, restitution)` returns the derivative
+of post-collision velocities with respect to the restitution coefficient `e`.
+The circles are evaluated at the collision state, before the restitution
+impulse is applied; the returned value contains velocity derivatives in the
+order `[dv_ax/de, dv_ay/de, dv_bx/de, dv_by/de]`.
+
+**Analytic form** (single step, approaching contact, penetration > 0):
+
+    n = (b_pos - a_pos) / ||b_pos - a_pos||   (unit normal, a -> b)
+    v_n = (b_vel - a_vel) . n                  (pre-collision, < 0 for approaching)
+    d(impulse)/de = -v_n / (1/m_a + 1/m_b)
+    dv_a'/de = -(1/m_a) * d(impulse)/de * n
+    dv_b'/de = +(1/m_b) * d(impulse)/de * n
+    dx_a'/de = dx_b'/de = 0                   (positions don't depend on e in one step)
+
+**Named gaps** (reported, not silently skipped):
+
+- At the contact boundary (`|penetration| < boundary_eps`, default `1e-3 m`),
+  the step map is discontinuous. The returned gradient has
+  `gradient_object="equation_partial"`, `partial=True`, and a reason giving
+  the distance to the boundary.
+- Multi-step gradient (chaining through several collisions) is not implemented.
+  The gradient is per-step only.
+- Gradient of position w.r.t. e is exactly zero in one step (velocity update
+  does not feed back into position until the next step). This is stated in
+  the result's `note` field rather than silently omitted.
+
+When there is no contact or the bodies are separating, restitution has no
+effect on the velocity update and the reported derivative is zero. Restitution
+must be in `[0, 1]`, masses must be positive, and `boundary_eps` must be
+positive.
