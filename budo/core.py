@@ -1,6 +1,7 @@
 """Core primitives. This file is the engine's contract."""
 from dataclasses import dataclass, field
-from typing import Callable, Any
+from typing import Callable
+
 
 @dataclass
 class Approximation:
@@ -13,8 +14,10 @@ class Approximation:
     def is_valid(self) -> bool:
         return bool(self.valid_when())
 
+
 @dataclass
 class StepReport:
+    dt: float | None = None
     approximations: list[Approximation] = field(default_factory=list)
     conservation: dict[str, tuple[float, float, float]] = field(default_factory=dict)
     gradient_object: str | None = None
@@ -32,8 +35,15 @@ class StepReport:
 
     def summary(self) -> str:
         lines = [f"trustworthy={self.trustworthy}"]
+        if self.dt is not None:
+            lines.append(f"  dt={self.dt:.3e}")
         for a in self.approximations:
-            lines.append(f"  approx {a.name} @ {a.where}: |err|~{a.magnitude:.3e} valid={a.is_valid()}")
+            lines.append(
+                f"  approx {a.name} @ {a.where}: |err|~{a.magnitude:.3e} valid={a.is_valid()}"
+            )
         for k, (b, a, d) in self.conservation.items():
             lines.append(f"  conserve {k}: {b:.6f} -> {a:.6f} (drift {d:+.3e})")
+        if self.reasons:
+            for r in self.reasons:
+                lines.append(f"  reason: {r}")
         return "\n".join(lines)
