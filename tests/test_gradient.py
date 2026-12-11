@@ -6,12 +6,13 @@ the engine has failed — same honesty discipline as test_audit.py.
 """
 import pytest
 
-from budo.materials import SoftSpringMass
+from budo.materials import RigidCircle, SoftSpringMass
 from budo.solvers.gradient import (
     GradientSemanticsError,
     grad_computation,
     grad_continuous,
     grad_equation,
+    grad_equation_contact_restitution,
 )
 
 
@@ -88,3 +89,93 @@ def test_grad_computation_raises_named_error():
 def test_grad_continuous_raises_named_error():
     with pytest.raises(GradientSemanticsError, match="grad\\(continuous\\)"):
         grad_continuous()
+
+
+def make_contact_pair(penetration=0.1, separating=False):
+    a = RigidCircle(
+        x=-(1.0 - penetration) / 2.0,
+        y=0.0,
+        vx=-0.3 if separating else 0.6,
+        vy=0.2,
+        r=0.5,
+        m=2.0,
+    )
+    b = RigidCircle(
+        x=(1.0 - penetration) / 2.0,
+        y=0.0,
+        vx=0.4 if separating else -0.5,
+        vy=-0.1,
+        r=0.5,
+        m=3.0,
+    )
+    return a, b
+
+
+def _post_collision_velocities(a, b, restitution):
+    """Independent restitution map at fixed, overlapping circle positions."""
+    dx, dy = b.x - a.x, b.y - a.y
+    distance = (dx * dx + dy * dy) ** 0.5
+    if a.r + b.r <= distance:
+        return [a.vx, a.vy, b.vx, b.vy]
+    nx, ny = (dx / distance, dy / distance) if distance >= 1e-9 else (1.0, 0.0)
+    vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+    if vn >= 0.0:
+        return [a.vx, a.vy, b.vx, b.vy]
+    impulse = -(1.0 + restitution) * vn / (1.0 / a.m + 1.0 / b.m)
+    return [
+        a.vx - impulse * nx / a.m,
+        a.vy - impulse * ny / a.m,
+        b.vx + impulse * nx / b.m,
+        b.vy + impulse * ny / b.m,
+    ]
+
+
+def test_contact_restitution_gradient_matches_finite_difference():
+    a, b = make_contact_pair(penetration=0.1)
+    restitution = 0.6
+    result = grad_equation_contact_restitution(a, b, restitution)
+    eps = 1e-6
+    plus = _post_collision_velocities(a, b, restitution + eps)
+    minus = _post_collision_velocities(a, b, restitution - eps)
+    finite_difference = [(p - m) / (2.0 * eps) for p, m in zip(plus, minus)]
+
+    assert a.r + b.r - abs(b.x - a.x) > 0.0
+    relative_normal_velocity_numerator = (
+        (b.vx - a.vx) * (b.x - a.x)
+        + (b.vy - a.vy) * (b.y - a.y)
+    )
+    assert relative_normal_velocity_numerator < 0.0
+    assert not result.partial
+    assert result.gradient_object == "equation"
+    assert "position derivatives are zero" in result.note
+    assert any(abs(value) > 0.0 for value in finite_difference)
+    for analytic, numeric in zip(result.value, finite_difference):
+        assert analytic == pytest.approx(numeric, abs=1e-9)
+
+
+def test_contact_restitution_gradient_reports_boundary_as_partial():
+    a, b = make_contact_pair(penetration=5e-4)
+    result = grad_equation_contact_restitution(a, b, 0.6)
+
+    assert result.partial
+    assert result.gradient_object == "equation_partial"
+    assert any("distance=0.0005 m" in reason for reason in result.reasons)
+
+
+def test_contact_restitution_gradient_is_zero_without_contact():
+    a, b = make_contact_pair(penetration=-0.1)
+    result = grad_equation_contact_restitution(a, b, 0.6)
+
+    assert result.value == [0.0, 0.0, 0.0, 0.0]
+    assert not result.partial
+    assert result.gradient_object == "equation"
+    assert "no contact" in result.note
+
+
+def test_contact_restitution_gradient_is_zero_while_separating():
+    a, b = make_contact_pair(penetration=0.1, separating=True)
+    result = grad_equation_contact_restitution(a, b, 0.6)
+
+    assert result.value == [0.0, 0.0, 0.0, 0.0]
+    assert not result.partial
+    assert "separating" in result.note
